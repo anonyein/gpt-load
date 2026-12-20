@@ -251,7 +251,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 		if providerError && strings.Contains(strings.ToLower(string(event.Payload)), "http/2 stream failed") {
 			deferHTTP2FailureFrames = true
 		}
-		deferProviderError := input.DeferProviderErrors && deferHTTP2FailureFrames &&
+		deferProviderError := input.DeferProviderErrors && (input.DownstreamCommitted || deferHTTP2FailureFrames) &&
 			(providerError || genericProviderError || isSSEErrorPayload(event.Payload))
 		return !wasTerminal && streamEvents.sawTerminal, deferProviderError, nil
 	})
@@ -581,7 +581,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	if terminal.Error != nil && terminal.Error.Summary != "" {
 		failureSummary = terminal.Error.Summary
 	}
-	deferFailureForRetry := input.DeferProviderErrors && (deferHTTP2FailureFrames || strings.Contains(
+	deferFailureForRetry := input.DeferProviderErrors && (input.DownstreamCommitted || deferHTTP2FailureFrames || strings.Contains(
 		strings.ToLower(strings.TrimSpace(failureSummary)), "http/2 stream failed",
 	))
 	if len(streamBuffer.deferredErrors) > 0 {

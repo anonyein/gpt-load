@@ -283,6 +283,41 @@ func TestSub2APICommittedHTTP2FailureDoesNotReachClientBeforeRecovery(t *testing
 	}
 }
 
+func TestSub2APIHTTP2RecoveryRetriesGenericFailureOnNextCandidate(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"id":"resp_first","object":"response","output":[]}}` + "\n\n"
+	const partial = `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	const http2Failed = "event: error\n" + `data: {"type":"error","message":"Upstream HTTP/2 stream failed"}` + "\n\n"
+	const genericFailed = "event: error\n" + `data: {"type":"error","message":"Upstream request failed"}` + "\n\n"
+	const completed = `data: {"type":"response.completed","response":{"id":"resp_final","object":"response","status":"completed","output":[]}}` + "\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch calls.Add(1) {
+		case 1:
+			_, _ = fmt.Fprint(w, created+partial+http2Failed)
+		case 2:
+			_, _ = fmt.Fprint(w, genericFailed)
+		default:
+			_, _ = fmt.Fprint(w, completed)
+		}
+	}))
+	defer upstream.Close()
+	handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
+	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
+	handler.manager.Current().Settings.RetryCount = 2
+	response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
+	wantBody := created + partial + completed
+	if calls.Load() != 3 || response.Body.String() != wantBody {
+		t.Fatalf("calls=%d response=%q, want %q", calls.Load(), response.Body.String(), wantBody)
+	}
+	events := logs.snapshot()
+	if len(events) != 1 || len(events[0].Attempts) != 3 ||
+		!strings.Contains(events[0].Attempts[0].ErrorSummary, "force_retry=append_after_http2") ||
+		!events[0].Attempts[1].WillRetry || events[0].Attempts[1].Committed {
+		t.Fatalf("unexpected recovery attempt chain: %+v", events)
+	}
+}
+
 func TestConvertedStreamHTTPErrorRetriesBeforeOutput(t *testing.T) {
 	for _, test := range []struct {
 		name         string

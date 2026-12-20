@@ -1538,7 +1538,7 @@ func (handler *Handler) executeAttempts(
 			decisionContextForSelection(selection),
 		)
 		if result.Committed && shouldForceCommittedHTTP2Retry(
-			stream, selection, operation, forwardAttempts, forwardAttemptLimit, result,
+			stream, selection, operation, forwardAttempts, forwardAttemptLimit, downstreamCommitted, result,
 		) {
 			if recorder != nil {
 				result.Stream.ErrorSummary = "[force_retry=append_after_http2] " + result.Stream.ErrorSummary
@@ -2056,10 +2056,11 @@ func shouldForceCommittedHTTP2Retry(
 	selection scheduler.Selection,
 	operation execution.Operation,
 	attempts, limit int,
+	recoveryActive bool,
 	result UpstreamResult,
 ) bool {
 	return stream && attempts < limit && result.Stream.EndReason == StreamEndSSEError &&
 		selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
 		operation == execution.OperationResponsesCreate && result.StatusCode == http.StatusOK &&
-		strings.Contains(strings.ToLower(result.Stream.ErrorSummary), "http/2 stream failed")
+		(recoveryActive || strings.Contains(strings.ToLower(result.Stream.ErrorSummary), "http/2 stream failed"))
 }
