@@ -247,7 +247,9 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 				)
 			}
 		}
-		return !wasTerminal && streamEvents.sawTerminal, input.DeferProviderErrors && providerError, nil
+		deferProviderError := input.DeferProviderErrors && (providerError ||
+			(streamEvents.sawErrorEvent && (genericProviderError || isSSEErrorPayload(event.Payload))))
+		return !wasTerminal && streamEvents.sawTerminal, deferProviderError, nil
 	})
 	streamBuffer.deferErrors = input.DeferProviderErrors
 	var responsesStoreBuffer *statelessResponsesSSEBuffer
