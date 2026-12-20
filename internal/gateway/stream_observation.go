@@ -77,14 +77,16 @@ type streamEventObserver struct {
 type sseEventObservationBuffer struct {
 	pending         []byte
 	pendingTerminal bool
+	deferErrors     bool
+	deferredErrors  []byte
 	maxEventBytes   int
 	scanner         sseRewriteBoundaryScanner
-	observe         func(dialect.StreamEvent, bool) (bool, error)
+	observe         func(dialect.StreamEvent, bool) (terminal, deferProviderError bool, err error)
 }
 
 func newSSEEventObservationBuffer(
 	maxEventBytes int,
-	observe func(dialect.StreamEvent, bool) (bool, error),
+	observe func(dialect.StreamEvent, bool) (terminal, deferProviderError bool, err error),
 ) *sseEventObservationBuffer {
 	return &sseEventObservationBuffer{
 		maxEventBytes: normalizedSSEEventLimit(maxEventBytes),
@@ -97,8 +99,7 @@ func (buffer *sseEventObservationBuffer) push(chunk []byte) ([]byte, bool, error
 		return nil, false, fmt.Errorf("SSE observation callback is required")
 	}
 	buffer.pending = append(buffer.pending, chunk...)
-	wire := buffer.pending
-	consumed := 0
+	var output []byte
 	terminal := false
 	for {
 		waitingTerminal := buffer.pendingTerminal
@@ -115,8 +116,8 @@ func (buffer *sseEventObservationBuffer) push(chunk []byte) ([]byte, bool, error
 			terminal = true
 		}
 		if optionalLF > 0 {
+			output = append(output, buffer.pending[:optionalLF]...)
 			buffer.discard(optionalLF)
-			consumed += optionalLF
 			continue
 		}
 
@@ -125,28 +126,33 @@ func (buffer *sseEventObservationBuffer) push(chunk []byte) ([]byte, bool, error
 			if len(buffer.pending) > buffer.maxEventBytes {
 				return nil, false, errSSEEventTooLarge
 			}
-			return wire[:consumed], terminal, nil
+			return output, terminal, nil
 		}
 		if eventEnd > buffer.maxEventBytes {
 			return nil, false, errSSEEventTooLarge
 		}
 
-		terminalEvent, err := buffer.observeEvent(buffer.pending[:eventEnd])
+		terminalEvent, deferProviderError, err := buffer.observeEvent(buffer.pending[:eventEnd])
 		if err != nil {
 			return nil, false, err
 		}
+		deferred := deferProviderError && buffer.deferErrors
+		if deferred {
+			buffer.deferredErrors = append(buffer.deferredErrors, buffer.pending[:eventEnd]...)
+		} else {
+			output = append(output, buffer.pending[:eventEnd]...)
+		}
 		buffer.discard(eventEnd)
-		consumed += eventEnd
 		buffer.scanner.AfterEvent(eventEnd, eventEnd)
-		if terminalEvent && buffer.scanner.optionalLineFeed {
+		if terminalEvent && !deferred && buffer.scanner.optionalLineFeed {
 			buffer.pendingTerminal = true
 		} else {
-			terminal = terminal || terminalEvent
+			terminal = terminal || (terminalEvent && !deferred)
 		}
 	}
 }
 
-func (buffer *sseEventObservationBuffer) observeEvent(event []byte) (bool, error) {
+func (buffer *sseEventObservationBuffer) observeEvent(event []byte) (terminal, deferProviderError bool, err error) {
 	lines := splitSSEEventLines(event)
 	dataValues := make([][]byte, 0, len(lines))
 	var eventName []byte
@@ -159,11 +165,11 @@ func (buffer *sseEventObservationBuffer) observeEvent(event []byte) (bool, error
 		}
 	}
 	if len(dataValues) == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	payload := bytes.Join(dataValues, []byte{'\n'})
 	if len(payload) == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	return buffer.observe(
 		dialect.StreamEvent{Name: string(eventName), Payload: payload},

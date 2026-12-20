@@ -252,6 +252,37 @@ func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
 	})
 }
 
+func TestSub2APICommittedHTTP2FailureDoesNotReachClientBeforeRecovery(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"id":"resp_first","object":"response","output":[]}}` + "\n\n"
+	const partial = `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	const failed = "event: error\n" + `data: {"type":"error","error":{"message":"Upstream HTTP/2 stream failed"}}` + "\n\n"
+	const completed = `data: {"type":"response.completed","response":{"id":"resp_second","object":"response","status":"completed","output":[]}}` + "\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, created+partial)
+			w.(http.Flusher).Flush()
+			_, _ = fmt.Fprint(w, failed)
+			return
+		}
+		_, _ = fmt.Fprint(w, completed)
+	}))
+	defer upstream.Close()
+	handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
+	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
+	handler.manager.Current().Settings.RetryCount = 1
+	response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
+	if calls.Load() != 2 || response.Body.String() != created+partial+completed {
+		t.Fatalf("calls=%d, response=%q", calls.Load(), response.Body.String())
+	}
+	events := logs.snapshot()
+	if len(events) != 1 || len(events[0].Attempts) != 2 || !events[0].Attempts[0].Committed ||
+		!events[0].Attempts[0].WillRetry || !strings.Contains(events[0].Attempts[0].ErrorSummary, "force_retry=append_after_http2") {
+		t.Fatalf("unexpected recovery decision: %+v", events)
+	}
+}
+
 func TestConvertedStreamHTTPErrorRetriesBeforeOutput(t *testing.T) {
 	for _, test := range []struct {
 		name         string

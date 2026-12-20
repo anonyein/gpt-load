@@ -21,10 +21,10 @@ func firstOutputSink(value protocol.Protocol, notify func()) func([]byte) {
 	}
 	observer := dialect.FirstOutputObserver{Protocol: value}
 	produced, finished := false, false
-	buffer := newSSEEventObservationBuffer(execution.SSEEventLimit(value), func(event dialect.StreamEvent, _ bool) (bool, error) {
+	buffer := newSSEEventObservationBuffer(execution.SSEEventLimit(value), func(event dialect.StreamEvent, _ bool) (bool, bool, error) {
 		output := observer.Observe(event)
 		produced = produced || output
-		return false, nil
+		return false, false, nil
 	})
 	return func(chunk []byte) {
 		if finished {

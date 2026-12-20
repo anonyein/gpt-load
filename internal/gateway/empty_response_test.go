@@ -132,6 +132,48 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 	}
 }
 
+func TestSub2APIHTTP2RecoveryDefersTerminalProviderError(t *testing.T) {
+	const text = `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	const failure = "event: error\n" + `data: {"type":"error","message":"Upstream HTTP/2 stream failed"}` + "\n\n"
+	for _, test := range []struct {
+		name       string
+		summary    string
+		wantSuffix string
+	}{
+		{name: "recoverable HTTP/2 failure", summary: "Upstream HTTP/2 stream failed"},
+		{name: "ordinary provider failure", summary: "Upstream request failed", wantSuffix: failure},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			header := http.Header{"Content-Type": {"text/event-stream"}}
+			executor := fakeExecutionExecutor{stream: func(_ context.Context, _ execution.AttemptSpec, sink execution.StreamSink) execution.StreamResult {
+				for _, event := range []execution.StreamEvent{
+					{Sequence: 1, Kind: execution.StreamEventReady, StatusCode: http.StatusOK, Header: header},
+					{Sequence: 2, Kind: execution.StreamEventData, Data: []byte(text + failure)},
+				} {
+					if err := sink(event); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return execution.StreamResult{
+					DispatchState: execution.DispatchMaybeSent, ResponseStarted: true,
+					StatusCode: http.StatusOK, Header: header,
+					Error: &execution.ErrorEvidence{Kind: execution.ErrorKindProvider, Summary: test.summary},
+				}
+			}}
+			input := responsesExecutionForwardInput()
+			input.DeferProviderErrors = true
+			recorder := httptest.NewRecorder()
+			result := NewExecutionForwarder(executor).ForwardStream(t.Context(), input, recorder)
+			if want := text + test.wantSuffix; recorder.Body.String() != want {
+				t.Fatalf("body = %q, want %q", recorder.Body.String(), want)
+			}
+			if !result.Committed || result.Stream.EndReason != StreamEndSSEError {
+				t.Fatalf("unexpected stream result: %+v", result)
+			}
+		})
+	}
+}
+
 // TestEmptyResponsePrereadLimits 固定预读窗口的三重上限。事件数是主判据，
 // 时间与字节数兜底：任一耗尽都必须立即提交，不能无限压住响应。
 func TestEmptyResponsePrereadLimits(t *testing.T) {

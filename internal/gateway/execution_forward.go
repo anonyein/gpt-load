@@ -212,24 +212,24 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	streamBuffer := newSSEEventObservationBuffer(execution.SSEEventLimit(input.ClientProtocol), func(
 		event dialect.StreamEvent,
 		genericProviderError bool,
-	) (bool, error) {
+	) (bool, bool, error) {
 		if input.ClientProtocol == protocol.OpenAIImages &&
 			imagesCredentialLiteralsRemain(event.Payload, credentialSecrets) {
-			return false, fmt.Errorf("%w: credential remains in response event", ErrUpstreamProtocol)
+			return false, false, fmt.Errorf("%w: credential remains in response event", ErrUpstreamProtocol)
 		}
 		wasTerminal := streamEvents.sawTerminal
 		providerError, err := streamEvents.classify(event, genericProviderError)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if !wasTerminal && !providerError && input.OnResponse != nil {
 			object, err := decodeResponsesStoreObject(event.Payload)
 			if err != nil {
-				return false, err
+				return false, false, err
 			}
 			if response, exists := object["response"]; exists {
 				if err := input.OnResponse(response); err != nil {
-					return false, err
+					return false, false, err
 				}
 			}
 		}
@@ -247,8 +247,9 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 				)
 			}
 		}
-		return !wasTerminal && streamEvents.sawTerminal, nil
+		return !wasTerminal && streamEvents.sawTerminal, input.DeferProviderErrors && providerError, nil
 	})
+	streamBuffer.deferErrors = input.DeferProviderErrors
 	var responsesStoreBuffer *statelessResponsesSSEBuffer
 	if input.ResponsesStoreDowngraded {
 		responsesStoreBuffer = newStatelessResponsesSSEBuffer()
@@ -569,6 +570,39 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	}
 	if !emptyResponse {
 		commitHeld()
+	}
+	failureSummary := streamEvents.firstSummary
+	if terminal.Error != nil && terminal.Error.Summary != "" {
+		failureSummary = terminal.Error.Summary
+	}
+	deferFailureForRetry := input.DeferProviderErrors && strings.Contains(
+		strings.ToLower(strings.TrimSpace(failureSummary)), "http/2 stream failed",
+	)
+	if len(streamBuffer.deferredErrors) > 0 {
+		deferred := streamBuffer.deferredErrors
+		streamBuffer.deferredErrors = nil
+		if deferFailureForRetry {
+			// The next candidate owns recovery. Never expose an SSE error frame
+			// that makes the downstream Responses parser close this HTTP stream.
+		} else if committed || appendOnly {
+			written, writeErr := controller.write(deferred)
+			if writeErr == nil && written != len(deferred) {
+				writeErr = io.ErrShortWrite
+			}
+			if writeErr == nil {
+				writeErr = controller.flush()
+			}
+			if writeErr != nil {
+				downstreamErr = &streamFailure{kind: streamFailureDownstreamWrite, err: writeErr}
+			} else {
+				outputDelivered(deferred)
+				if streamEvents.sawTerminal {
+					streamEvents.markTerminalForwarded()
+				}
+			}
+		} else {
+			errorBody = appendExecutionErrorBody(errorBody, deferred)
+		}
 	}
 	capturedUsage := streamEvents.finalizeUsage()
 	result := upstreamFromExecutionStreamResult(ctx, input, terminal, streamUsage)

@@ -16,7 +16,7 @@ func TestSSEObservationRejectsEventAboveImagesLimit(t *testing.T) {
 	limit := execution.SSEEventLimit(protocol.OpenAIImages)
 	buffer := newSSEEventObservationBuffer(
 		limit,
-		func(dialect.StreamEvent, bool) (bool, error) { return false, nil },
+		func(dialect.StreamEvent, bool) (bool, bool, error) { return false, false, nil },
 	)
 	_, _, err := buffer.push(bytes.Repeat([]byte{'x'}, limit+1))
 	if !errors.Is(err, errSSEEventTooLarge) {

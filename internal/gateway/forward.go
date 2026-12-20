@@ -74,6 +74,9 @@ type ForwardInput struct {
 	// DownstreamCommitted appends bytes without writing response headers after
 	// an explicit committed-stream HTTP/2 recovery retry.
 	DownstreamCommitted bool
+	// DeferProviderErrors keeps terminal SSE error frames private until the
+	// attempt is known to be recoverable or final.
+	DeferProviderErrors bool
 }
 
 // UpstreamResult is the gateway's stable view of one logical execution
