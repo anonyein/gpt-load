@@ -13,6 +13,7 @@ import (
 
 	"gpt-load/internal/channel"
 	"gpt-load/internal/dialect"
+	"gpt-load/internal/execution"
 	"gpt-load/internal/protocol"
 )
 
@@ -159,18 +160,17 @@ func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
 	const failed = "event: response.failed\n" + `data: {"type":"response.failed","response":{"id":"resp_first","status":"failed","error":{"message":"Upstream request failed"}}}` + "\n\n"
 	const completed = `data: {"type":"response.completed","response":{"id":"resp_second","object":"response","status":"completed","output":[]}}` + "\n\n"
 	for _, test := range []struct {
-		name   string
-		extra  string
-		option string
-		retry  bool
+		name     string
+		extra    string
+		noBudget bool
+		retry    bool
 	}{
 		{name: "setup only", retry: true},
 		{name: "reasoning placeholder", extra: `data: {"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}` + "\n\n", retry: true},
 		{name: "text", extra: `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"},
 		{name: "tool", extra: `data: {"type":"response.output_item.added","item":{"type":"function_call","name":"lookup"}}` + "\n\n"},
 		{name: "unknown event", extra: `data: {"type":"response.future_event"}` + "\n\n"},
-		{name: "conversation", option: `,"conversation":"conv_1"`},
-		{name: "no retry budget"},
+		{name: "no retry budget", noBudget: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -188,10 +188,10 @@ func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
 			handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
 			setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
 			handler.manager.Current().Settings.RetryCount = 1
-			if test.name == "no retry budget" {
+			if test.noBudget {
 				handler.manager.Current().Settings.RetryCount = 0
 			}
-			response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false`+test.option+`}`, http.StatusOK)
+			response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
 			wantCalls, wantBody := int32(1), created+test.extra+failed
 			if test.retry {
 				wantCalls, wantBody = 2, completed
@@ -210,6 +210,19 @@ func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
 			}
 		})
 	}
+	t.Run("conversation", func(t *testing.T) {
+		const body = `{"model":"gpt-4o","input":"hello","stream":true,"store":false,"conversation":"conv_1"}`
+		if streamRetryEligible(dialect.RequestMetadata{Operation: execution.OperationResponsesCreate}, []byte(body)) {
+			t.Fatal("conversation must not be replayed")
+		}
+		forwarder := &scriptedForwarder{}
+		handler, engine, _ := newContinuationFixture(t, forwarder)
+		setContinuationChannel(t, handler, channel.Sub2API, "https://relay.example")
+		serveContinuation(t, engine, "gl-client", body, http.StatusServiceUnavailable)
+		if len(forwarder.streamInputs) != 0 {
+			t.Fatal("unsupported conversation reached the upstream")
+		}
+	})
 }
 
 func TestConvertedStreamHTTPErrorRetriesBeforeOutput(t *testing.T) {
