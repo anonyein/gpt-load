@@ -196,6 +196,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 		input.Dialect,
 		usageCapture.newStreamForRequest(input.Dialect, input.ObserveUsage),
 	)
+	deferHTTP2FailureFrames := false
 	redactor := redact.New()
 	if forwarder.representation != nil && forwarder.representation.redactor != nil {
 		redactor = forwarder.representation.redactor
@@ -247,8 +248,11 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 				)
 			}
 		}
-		deferProviderError := input.DeferProviderErrors && (providerError ||
-			(streamEvents.sawErrorEvent && (genericProviderError || isSSEErrorPayload(event.Payload))))
+		if providerError && strings.Contains(strings.ToLower(string(event.Payload)), "http/2 stream failed") {
+			deferHTTP2FailureFrames = true
+		}
+		deferProviderError := input.DeferProviderErrors && deferHTTP2FailureFrames &&
+			(providerError || genericProviderError || isSSEErrorPayload(event.Payload))
 		return !wasTerminal && streamEvents.sawTerminal, deferProviderError, nil
 	})
 	streamBuffer.deferErrors = input.DeferProviderErrors
@@ -577,9 +581,9 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	if terminal.Error != nil && terminal.Error.Summary != "" {
 		failureSummary = terminal.Error.Summary
 	}
-	deferFailureForRetry := input.DeferProviderErrors && strings.Contains(
+	deferFailureForRetry := input.DeferProviderErrors && (deferHTTP2FailureFrames || strings.Contains(
 		strings.ToLower(strings.TrimSpace(failureSummary)), "http/2 stream failed",
-	)
+	))
 	if len(streamBuffer.deferredErrors) > 0 {
 		deferred := streamBuffer.deferredErrors
 		streamBuffer.deferredErrors = nil
