@@ -1464,6 +1464,10 @@ func (handler *Handler) executeAttempts(
 			EmptyResponseRetry: stream && emptyResponseRetryEnabled(
 				selection.Group, originalMetadata, prepared.request.Body,
 			),
+			RetryAfterPreamble: stream && forwardAttempts < forwardAttemptLimit &&
+				selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
+				selectedDialect.Protocol() == protocol.OpenAIResponses && operation == execution.OperationResponsesCreate &&
+				streamRetryEligible(originalMetadata, prepared.request.Body),
 			OnResponse: handler.responseBindingObserver(recorder.accessKeyID, selection, ref, prepared.request, recorder.autoSelection()),
 			OnFirstResponse: func() {
 				recorder.recordFirstResponse()

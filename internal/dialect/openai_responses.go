@@ -204,7 +204,19 @@ func (*OpenAIResponses) ClassifyStreamEvent(
 			}, nil
 		}
 	}
-	return StreamEventClassification{
-		Disposition: StreamEventContinue,
-	}, nil
+	preamble := false
+	switch eventType {
+	case "response.created", "response.in_progress", "response.queued":
+		var response struct {
+			Output []json.RawMessage `json:"output"`
+		}
+		preamble = json.Unmarshal(object["response"], &response) == nil && len(response.Output) == 0
+	case "response.output_item.added":
+		var item struct {
+			Type string `json:"type"`
+		}
+		preamble = json.Unmarshal(object["item"], &item) == nil && (item.Type == "reasoning" || item.Type == "message") &&
+			!responsesItemProducedContent(object["item"])
+	}
+	return StreamEventClassification{Disposition: StreamEventContinue, Preamble: preamble}, nil
 }

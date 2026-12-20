@@ -57,6 +57,7 @@ type streamEventObserver struct {
 	terminalForwarded   bool
 	terminalDisposition dialect.StreamEventDisposition
 	eventCount          int
+	sawNonPreamble      bool
 	// content 仅在启用空回检测时挂上；未挂上时不做任何产出判定。
 	content            dialect.StreamContentClassifier
 	sawContent         bool
@@ -310,6 +311,9 @@ func (observer *streamEventObserver) classify(
 	}
 	providerError := genericProviderError ||
 		classification.IsProviderError()
+	if !providerError && !classification.Preamble {
+		observer.sawNonPreamble = true
+	}
 	observer.eventCount++
 	if observer.eventCount == 1 {
 		observer.firstProviderError = providerError

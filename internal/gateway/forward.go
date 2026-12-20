@@ -69,6 +69,8 @@ type ForwardInput struct {
 	// EmptyResponseRetry 启用空回检测：提交前压住尚无产出的前导事件，
 	// 使「上游正常完成但没有内容」仍可换候选重试。
 	EmptyResponseRetry bool
+	// RetryAfterPreamble keeps setup-only Responses events private until output.
+	RetryAfterPreamble bool
 }
 
 // UpstreamResult is the gateway's stable view of one logical execution

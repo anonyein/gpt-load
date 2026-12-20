@@ -18,6 +18,8 @@ const (
 
 type StreamEventClassification struct {
 	Disposition StreamEventDisposition
+	// Preamble is true only for known setup events, never for unknown output.
+	Preamble bool
 }
 
 func (classification StreamEventClassification) IsTerminal() bool {

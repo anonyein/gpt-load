@@ -89,9 +89,10 @@ func emptyResponseRetryEnabled(
 	metadata dialect.RequestMetadata,
 	body []byte,
 ) bool {
-	if !group.EmptyResponseRetry {
-		return false
-	}
+	return group.EmptyResponseRetry && streamRetryEligible(metadata, body)
+}
+
+func streamRetryEligible(metadata dialect.RequestMetadata, body []byte) bool {
 	switch metadata.Operation {
 	case execution.OperationChatCompletion, execution.OperationResponsesCreate:
 	default:
@@ -108,9 +109,14 @@ func emptyResponseRetryEnabled(
 	var options struct {
 		Generate     *bool           `json:"generate"`
 		Conversation json.RawMessage `json:"conversation"`
+		Background   bool            `json:"background"`
+		PreviousID   string          `json:"previous_response_id"`
 	}
 	if json.Unmarshal(body, &options) != nil {
-		return true
+		return false
+	}
+	if options.Background || options.PreviousID != "" {
+		return false
 	}
 	if options.Generate != nil && !*options.Generate {
 		// 预热请求按约定不产出内容，判空会把每次预热都变成失败重试。

@@ -39,6 +39,64 @@ func TestIncompleteExecutionIsNotRetriedAsEmptyResponse(t *testing.T) {
 	}
 }
 
+func TestResponsesPreambleCommitBoundary(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"id":"resp_1"}}` + "\n\n"
+	const failed = `data: {"type":"error","message":"Upstream request failed"}` + "\n\n"
+	for _, test := range []struct {
+		name      string
+		chunks    []string
+		expire    bool
+		sdkError  bool
+		committed bool
+	}{
+		{name: "coalesced", chunks: []string{created + failed}},
+		{name: "fragmented", chunks: []string{created, failed[:8], failed[8:]}},
+		{name: "executor failure", chunks: []string{created}, sdkError: true},
+		{name: "window expired", chunks: []string{created, failed}, expire: true, committed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ready := make(chan struct{})
+			executor := fakeExecutionExecutor{stream: func(_ context.Context, _ execution.AttemptSpec, sink execution.StreamSink) execution.StreamResult {
+				header := http.Header{"Content-Type": {"text/event-stream"}}
+				if err := sink(execution.StreamEvent{Sequence: 1, Kind: execution.StreamEventReady, StatusCode: http.StatusOK, Header: header}); err != nil {
+					t.Fatal(err)
+				}
+				for i, chunk := range test.chunks {
+					if err := sink(execution.StreamEvent{Sequence: uint64(i + 2), Kind: execution.StreamEventData, Data: []byte(chunk)}); err != nil {
+						t.Fatal(err)
+					}
+					if i == 0 && test.expire {
+						select {
+						case <-ready:
+						case <-time.After(2 * time.Second):
+							t.Fatal("preamble never released")
+						}
+					}
+				}
+				result := execution.StreamResult{DispatchState: execution.DispatchMaybeSent, ResponseStarted: true, StatusCode: http.StatusOK, Header: header}
+				if test.sdkError {
+					result.Error = &execution.ErrorEvidence{Kind: execution.ErrorKindProvider, StatusCode: http.StatusOK, Summary: "Upstream request failed"}
+				}
+				return result
+			}}
+			input := responsesExecutionForwardInput()
+			input.RetryAfterPreamble = true
+			input.OnStreamReady = func() { close(ready) }
+			forwarder := NewExecutionForwarder(executor)
+			if test.expire {
+				forwarder.emptyResponseWindow = 20 * time.Millisecond
+			}
+			recorder := httptest.NewRecorder()
+			result := forwarder.ForwardStream(t.Context(), input, recorder)
+			if result.Committed != test.committed || result.ProviderErrorBeforeCommit == test.committed ||
+				(!test.committed && (recorder.Flushed || recorder.Body.Len() != 0 || result.ExecutionError == nil)) ||
+				(test.committed && (recorder.Body.String() != created+failed || result.Stream.EndReason != StreamEndSSEError)) {
+				t.Fatalf("unexpected result: %+v body=%q", result, recorder.Body.String())
+			}
+		})
+	}
+}
+
 // TestEmptyResponsePrereadLimits 固定预读窗口的三重上限。事件数是主判据，
 // 时间与字节数兜底：任一耗尽都必须立即提交，不能无限压住响应。
 func TestEmptyResponsePrereadLimits(t *testing.T) {

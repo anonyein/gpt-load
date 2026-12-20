@@ -154,6 +154,64 @@ func TestUnknownFirstStreamErrorRetriesBeforeOutput(t *testing.T) {
 	}
 }
 
+func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"id":"resp_first","object":"response","output":[]}}` + "\n\n"
+	const failed = "event: response.failed\n" + `data: {"type":"response.failed","response":{"id":"resp_first","status":"failed","error":{"message":"Upstream request failed"}}}` + "\n\n"
+	const completed = `data: {"type":"response.completed","response":{"id":"resp_second","object":"response","status":"completed","output":[]}}` + "\n\n"
+	for _, test := range []struct {
+		name   string
+		extra  string
+		option string
+		retry  bool
+	}{
+		{name: "setup only", retry: true},
+		{name: "reasoning placeholder", extra: `data: {"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}` + "\n\n", retry: true},
+		{name: "text", extra: `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"},
+		{name: "tool", extra: `data: {"type":"response.output_item.added","item":{"type":"function_call","name":"lookup"}}` + "\n\n"},
+		{name: "unknown event", extra: `data: {"type":"response.future_event"}` + "\n\n"},
+		{name: "conversation", option: `,"conversation":"conv_1"`},
+		{name: "no retry budget"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if calls.Add(1) == 1 {
+					_, _ = fmt.Fprint(w, created)
+					w.(http.Flusher).Flush()
+					_, _ = fmt.Fprint(w, test.extra+failed)
+					return
+				}
+				_, _ = fmt.Fprint(w, completed)
+			}))
+			defer upstream.Close()
+			handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
+			setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
+			handler.manager.Current().Settings.RetryCount = 1
+			if test.name == "no retry budget" {
+				handler.manager.Current().Settings.RetryCount = 0
+			}
+			response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false`+test.option+`}`, http.StatusOK)
+			wantCalls, wantBody := int32(1), created+test.extra+failed
+			if test.retry {
+				wantCalls, wantBody = 2, completed
+			}
+			if calls.Load() != wantCalls || response.Body.String() != wantBody {
+				t.Fatalf("calls=%d body=%q, want %d %q", calls.Load(), response.Body.String(), wantCalls, wantBody)
+			}
+			events := logs.snapshot()
+			if len(events) != 1 || len(events[0].Attempts) != int(wantCalls) {
+				t.Fatalf("unexpected attempt log: %+v", events)
+			}
+			first := events[0].Attempts[0]
+			if first.Committed == test.retry || first.WillRetry != test.retry ||
+				(test.retry && (first.RetryDirective != "next_candidate" || first.CredentialID == events[0].Attempts[1].CredentialID)) {
+				t.Fatalf("unexpected retry decision: %+v", events[0].Attempts)
+			}
+		})
+	}
+}
+
 func TestConvertedStreamHTTPErrorRetriesBeforeOutput(t *testing.T) {
 	for _, test := range []struct {
 		name         string
