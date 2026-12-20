@@ -384,7 +384,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 				return downstreamErr
 			}
 			forwardData := observedData
-			if input.ClientProtocol == protocol.OpenAIImages || responsesStoreBuffer != nil || input.OnResponse != nil {
+			if input.ClientProtocol == protocol.OpenAIImages || responsesStoreBuffer != nil || input.OnResponse != nil || input.DeferProviderErrors {
 				forwardData = completeData
 				if len(forwardData) == 0 {
 					return nil
