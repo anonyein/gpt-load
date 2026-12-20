@@ -42,6 +42,38 @@ func TestIncompleteExecutionIsNotRetriedAsEmptyResponse(t *testing.T) {
 func TestResponsesPreambleCommitBoundary(t *testing.T) {
 	const created = `data: {"type":"response.created","response":{"id":"resp_1"}}` + "\n\n"
 	const failed = `data: {"type":"error","message":"Upstream request failed"}` + "\n\n"
+	const spaces = `data: {"type":"response.output_text.delta","delta":"\n  \t"}` + "\n\n"
+	t.Run("flush on first visible text", func(t *testing.T) {
+		const text = `data: {"type":"response.output_text.delta","delta":"x"}` + "\n\n"
+		recorder := httptest.NewRecorder()
+		executor := fakeExecutionExecutor{stream: func(_ context.Context, _ execution.AttemptSpec, sink execution.StreamSink) execution.StreamResult {
+			header := http.Header{"Content-Type": {"text/event-stream"}}
+			if err := sink(execution.StreamEvent{Sequence: 1, Kind: execution.StreamEventReady, StatusCode: http.StatusOK, Header: header}); err != nil {
+				t.Fatal(err)
+			}
+			var want string
+			for i, chunk := range []string{created, spaces, text, spaces, failed} {
+				want += chunk
+				if err := sink(execution.StreamEvent{Sequence: uint64(i + 2), Kind: execution.StreamEventData, Data: []byte(chunk)}); err != nil {
+					t.Fatal(err)
+				}
+				if i < 2 && (recorder.Flushed || recorder.Body.Len() != 0) {
+					t.Fatal("leading whitespace committed before visible output")
+				}
+				if i >= 2 && (!recorder.Flushed || recorder.Body.String() != want) {
+					t.Fatalf("chunk %d: got %q, want %q", i, recorder.Body.String(), want)
+				}
+			}
+			return execution.StreamResult{DispatchState: execution.DispatchMaybeSent, ResponseStarted: true, StatusCode: http.StatusOK, Header: header}
+		}}
+		input := responsesExecutionForwardInput()
+		input.RetryAfterPreamble = true
+		input.EmptyResponseRetry = true
+		result := NewExecutionForwarder(executor).ForwardStream(t.Context(), input, recorder)
+		if !result.Committed || result.ProviderErrorBeforeCommit || result.Stream.commitReason != "text" {
+			t.Fatalf("unexpected result: %+v", result)
+		}
+	})
 	for _, test := range []struct {
 		name      string
 		chunks    []string
@@ -51,6 +83,7 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 	}{
 		{name: "coalesced", chunks: []string{created + failed}},
 		{name: "fragmented", chunks: []string{created, failed[:8], failed[8:]}},
+		{name: "fragmented whitespace", chunks: []string{created, spaces[:10], spaces[10:], failed}},
 		{name: "executor failure", chunks: []string{created}, sdkError: true},
 		{name: "past empty response window", chunks: []string{created, failed}, expire: true},
 		{name: "byte limit", chunks: []string{strings.Repeat(created, emptyResponsePrereadBytes/len(created)+1), failed}, committed: true},

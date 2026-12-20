@@ -234,12 +234,16 @@ func (*OpenAIResponses) ClassifyStreamEvent(
 			preamble = !anyProducedContentValue(part["text"], part["refusal"], part["annotations"])
 		}
 		kind = "part"
-	case "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
-		preamble = bytes.Equal(bytes.TrimSpace(object["delta"]), []byte(`""`))
-		kind = "text"
-		if eventType != "response.output_text.delta" {
-			kind = "reasoning"
+	case "response.output_text.delta":
+		// Inspect the decoded text only; the wire event keeps all indentation.
+		raw := object["delta"]
+		if len(raw) > 0 && raw[0] == '"' {
+			kind = "text"
+			preamble = strings.TrimSpace(outputString(raw)) == ""
 		}
+	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+		preamble = bytes.Equal(bytes.TrimSpace(object["delta"]), []byte(`""`))
+		kind = "reasoning"
 	case "ping", "keepalive":
 		preamble = !anyProducedContentValue(object["delta"], object["item"], object["response"], object["text"], object["content"])
 	}
