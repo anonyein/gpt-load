@@ -1555,7 +1555,6 @@ func (handler *Handler) executeAttempts(
 					marker = "[force_retry=append_after_http2] "
 				}
 				result.Stream.ErrorSummary = marker + result.Stream.ErrorSummary
-				recorder.finishedAt = attemptCompleted
 				recordedAttempt := recorder.recordStreamAttempt(
 					selection, normalizedCredential.secrets, result, decision, attemptStarted, attemptCompleted,
 				)

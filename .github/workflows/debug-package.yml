@@ -33,7 +33,7 @@ jobs:
       - name: Verify Sub2API TLS negotiation
         run: go test -count=1 -v -run '^TestSub2APIResponsesTLSProtocol$' ./internal/execution/bifrost
       - name: Exercise SSE retry boundaries
-        run: go test -count=1 -v -run '^Test(Sub2API(ResponsesRetryAfterPreamble|CommittedHTTP2Failure|HTTP2Recovery)|ResponsesPreambleCommitBoundary)$' ./internal/gateway
+        run: go test -count=1 -v -run '^Test(Sub2API(ResponsesRetryAfterPreamble|CommittedHTTP2Failure|HTTP2Recovery)|SSEObservationDefersCompleteTerminalErrorFrame|ResponsesPreambleCommitBoundary)$' ./internal/gateway
       - name: Run Go tests
         run: go test -count=1 -timeout=15m . ./internal/...
 

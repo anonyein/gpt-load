@@ -642,8 +642,12 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	}
 	if committed {
 		result.Stream = executionStreamObservation(ctx, terminal, downstreamErr, streamEvents)
-		if input.RetryAfterPreamble && result.Stream.EndReason == StreamEndSSEError {
-			result.Stream.commitReason = commitReason
+		if result.Stream.EndReason == StreamEndSSEError {
+			if deferItemFailureFrames {
+				result.Stream.commitReason = "item"
+			} else if input.RetryAfterPreamble {
+				result.Stream.commitReason = commitReason
+			}
 		}
 	} else if ready != nil {
 		result.StatusCode = ready.StatusCode
