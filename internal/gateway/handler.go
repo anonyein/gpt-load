@@ -956,6 +956,7 @@ func (handler *Handler) executeAttempts(
 	lastAttemptIndex := -1
 	attemptSequence := 0
 	forwardAttempts := 0
+	downstreamCommitted := false
 	type credentialRefreshRetry struct {
 		selection scheduler.Selection
 		ref       state.CredentialRef
@@ -1468,6 +1469,7 @@ func (handler *Handler) executeAttempts(
 				selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
 				selectedDialect.Protocol() == protocol.OpenAIResponses && operation == execution.OperationResponsesCreate &&
 				streamRetryEligible(originalMetadata, prepared.request.Body),
+			DownstreamCommitted: downstreamCommitted,
 			OnResponse: handler.responseBindingObserver(recorder.accessKeyID, selection, ref, prepared.request, recorder.autoSelection()),
 			OnFirstResponse: func() {
 				recorder.recordFirstResponse()
@@ -1531,6 +1533,22 @@ func (handler *Handler) executeAttempts(
 			attemptNow,
 			decisionContextForSelection(selection),
 		)
+		if result.Committed && shouldForceCommittedHTTP2Retry(
+			stream, selection, operation, forwardAttempts, forwardAttemptLimit, result,
+		) {
+			if recorder != nil {
+				result.Stream.ErrorSummary = "[force_retry=append_after_http2] " + result.Stream.ErrorSummary
+				recorder.finishedAt = attemptCompleted
+				recordedAttempt := recorder.recordStreamAttempt(
+					selection, normalizedCredential.secrets, result, decision, attemptStarted, attemptCompleted,
+				)
+				lastAttemptIndex = recordedAttempt
+				recorder.retryIfAnotherForward(recordedAttempt)
+			}
+			handler.applyGroupDecisionEffect(selection.Group, ref, 0, decision, result.StatusCode, attemptNow, optionalModelValue(selection.UpstreamModelID))
+			downstreamCommitted = true
+			continue
+		}
 		if result.Committed {
 			if recorder != nil {
 				if result.Stream.EndReason == StreamEndSSEError && selection.ChannelID == channel.Sub2API &&
@@ -2027,4 +2045,17 @@ func (handler *Handler) completeEmptyResponse(
 	if writeErr != nil {
 		handler.completeWriteTerminal(ginContext, recorder, result.StatusCode)
 	}
+}
+
+func shouldForceCommittedHTTP2Retry(
+	stream bool,
+	selection scheduler.Selection,
+	operation execution.Operation,
+	attempts, limit int,
+	result UpstreamResult,
+) bool {
+	return stream && attempts < limit && result.Stream.EndReason == StreamEndSSEError &&
+		selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
+		operation == execution.OperationResponsesCreate && result.StatusCode == http.StatusOK &&
+		strings.Contains(strings.ToLower(result.Stream.ErrorSummary), "http/2 stream failed")
 }

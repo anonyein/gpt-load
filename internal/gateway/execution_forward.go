@@ -263,6 +263,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	var (
 		ready         *execution.StreamEvent
 		committed     bool
+		appendOnly    = input.DownstreamCommitted
 		downstreamErr error
 		errorBody     []byte
 		streamUsage   *execution.UsageEvidence
@@ -301,7 +302,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	)
 	// commitHeld 把压住的数据照常提交给客户端；调用方需持有 mu。
 	commitHeld := func() {
-		if committed || ready == nil || !preread.holding() || providerErrorPending() {
+		if committed || appendOnly || ready == nil || !preread.holding() || providerErrorPending() {
 			return
 		}
 		held, heldTerminal := preread.flush()
@@ -396,6 +397,19 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 			if !committed {
 				if providerErrorPending() {
 					errorBody = appendExecutionErrorBody(errorBody, forwardData)
+					return nil
+				}
+				if appendOnly {
+					written, err := controller.write(forwardData)
+					if err != nil || written != len(forwardData) {
+						if err == nil {
+							err = io.ErrShortWrite
+						}
+						downstreamErr = &streamFailure{kind: streamFailureDownstreamWrite, err: err}
+						return downstreamErr
+					}
+					committed = true
+					outputDelivered(forwardData)
 					return nil
 				}
 				if hold(forwardData, terminalInChunk) {
@@ -503,6 +517,17 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 					errorBody = appendExecutionErrorBody(errorBody, tail)
 				} else if !committed && hold(tail, redactionRestore.TerminalReleased()) {
 					// EOF 才释放的恢复数据仍须参与空回判定。
+				} else if appendOnly {
+					written, writeErr := controller.write(tail)
+					if writeErr == nil && written != len(tail) {
+						writeErr = io.ErrShortWrite
+					}
+					if writeErr != nil {
+						downstreamErr = &streamFailure{kind: streamFailureDownstreamWrite, err: writeErr}
+					} else {
+						committed = true
+						outputDelivered(tail)
+					}
 				} else if !committed {
 					held, _ := preread.flush()
 					tail = append(held, tail...)

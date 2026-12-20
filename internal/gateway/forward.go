@@ -71,6 +71,9 @@ type ForwardInput struct {
 	EmptyResponseRetry bool
 	// RetryAfterPreamble keeps setup-only Responses events private until output.
 	RetryAfterPreamble bool
+	// DownstreamCommitted appends bytes without writing response headers after
+	// an explicit committed-stream HTTP/2 recovery retry.
+	DownstreamCommitted bool
 }
 
 // UpstreamResult is the gateway's stable view of one logical execution
