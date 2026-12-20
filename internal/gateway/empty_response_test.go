@@ -135,20 +135,22 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 func TestSub2APIHTTP2RecoveryDefersTerminalProviderError(t *testing.T) {
 	const text = `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
 	const failure = "event: error\n" + `data: {"type":"error","message":"Upstream HTTP/2 stream failed"}` + "\n\n"
+	const ordinaryFailure = "event: error\n" + `data: {"type":"error","message":"Upstream request failed"}` + "\n\n"
 	for _, test := range []struct {
 		name       string
 		summary    string
+		failure    string
 		wantSuffix string
 	}{
-		{name: "recoverable HTTP/2 failure", summary: "Upstream HTTP/2 stream failed"},
-		{name: "ordinary provider failure", summary: "Upstream request failed", wantSuffix: failure},
+		{name: "recoverable HTTP/2 failure", summary: "Upstream HTTP/2 stream failed", failure: failure},
+		{name: "ordinary provider failure", summary: "Upstream request failed", failure: ordinaryFailure, wantSuffix: ordinaryFailure},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			header := http.Header{"Content-Type": {"text/event-stream"}}
 			executor := fakeExecutionExecutor{stream: func(_ context.Context, _ execution.AttemptSpec, sink execution.StreamSink) execution.StreamResult {
 				for _, event := range []execution.StreamEvent{
 					{Sequence: 1, Kind: execution.StreamEventReady, StatusCode: http.StatusOK, Header: header},
-					{Sequence: 2, Kind: execution.StreamEventData, Data: []byte(text + failure)},
+					{Sequence: 2, Kind: execution.StreamEventData, Data: []byte(text + test.failure)},
 				} {
 					if err := sink(event); err != nil {
 						t.Fatal(err)
