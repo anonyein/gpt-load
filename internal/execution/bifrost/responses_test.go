@@ -104,7 +104,7 @@ func TestSub2APIResponsesTLSProtocol(t *testing.T) {
 	spec := openAIResponsesSpec(execution.OperationResponsesCreate, http.MethodPost, "/v1/responses")
 	spec.ChannelID = string(channel.Sub2API)
 	spec.ClientModel = spec.UpstreamModel
-	spec.TargetConfig = json.RawMessage(`{"base_url":"` + server.URL + `/v1"}`)
+		spec.TargetConfig = json.RawMessage(`{"base_url":"` + server.URL + `"}`)
 	spec = freezeTestAttempt(spec)
 	config, failure := fixture.manager.configForAttempt(spec)
 	if failure != nil {
