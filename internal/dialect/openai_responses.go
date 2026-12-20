@@ -205,8 +205,10 @@ func (*OpenAIResponses) ClassifyStreamEvent(
 		}
 	}
 	preamble := false
-	kind := "other"
+	kind := "unknown_event"
 	switch eventType {
+	case "":
+		kind = "unnamed_event"
 	case "response.created", "response.in_progress", "response.queued":
 		var response struct {
 			Output []json.RawMessage `json:"output"`
@@ -227,28 +229,68 @@ func (*OpenAIResponses) ClassifyStreamEvent(
 				kind = "tool"
 			}
 		}
-	case "response.content_part.added", "response.reasoning_summary_part.added":
+	case "response.content_part.added", "response.reasoning_summary_part.added",
+		"response.content_part.done", "response.reasoning_summary_part.done":
 		part := outputObject(object["part"])
+		added := strings.HasSuffix(eventType, ".added")
 		switch outputString(part["type"]) {
-		case "output_text", "summary_text", "reasoning_text", "refusal":
-			preamble = !anyProducedContentValue(part["text"], part["refusal"], part["annotations"])
+		case "output_text":
+			preamble = ((added && part["text"] == nil) || blankResponseText(part["text"])) &&
+				!anyProducedContentValue(part["refusal"], part["annotations"])
+		case "summary_text", "reasoning_text":
+			preamble = (added || bytes.Equal(part["text"], []byte(`""`))) &&
+				!anyProducedContentValue(part["text"], part["refusal"], part["annotations"])
+		case "refusal":
+			preamble = added && !anyProducedContentValue(part["text"], part["refusal"], part["annotations"])
 		}
 		kind = "part"
-	case "response.output_text.delta":
-		// Inspect the decoded text only; the wire event keeps all indentation.
+	case "response.output_text.delta", "response.output_text.done":
 		raw := object["delta"]
+		kind = "invalid_text"
+		if eventType == "response.output_text.done" {
+			raw = object["text"]
+		}
 		if len(raw) > 0 && raw[0] == '"' {
 			kind = "text"
-			preamble = strings.TrimSpace(outputString(raw)) == ""
+			preamble = blankResponseText(raw) && !producedContentValue(object["annotations"])
 		}
 	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
 		preamble = bytes.Equal(bytes.TrimSpace(object["delta"]), []byte(`""`))
 		kind = "reasoning"
+	case "response.reasoning_signature.delta", "response.reasoning_signature.done":
+		kind = "reasoning_signature"
+	case "response.reasoning_text.done", "response.reasoning_summary_text.done":
+		kind = "reasoning"
+		preamble = bytes.Equal(object["text"], []byte(`""`))
+	case "response.refusal.delta", "response.refusal.done":
+		kind = "refusal"
+	case "response.output_text.annotation.added":
+		kind = "annotation"
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done",
+		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done",
+		"response.code_interpreter_call_code.delta", "response.code_interpreter_call_code.done":
+		kind = "tool"
 	case "ping", "keepalive":
+		kind = "keepalive_payload"
 		preamble = !anyProducedContentValue(object["delta"], object["item"], object["response"], object["text"], object["content"])
+	default:
+		// Only emit fixed labels; extension names can contain private data.
+		switch {
+		case strings.HasSuffix(eventType, ".delta"):
+			kind = "unknown_delta"
+		case strings.HasSuffix(eventType, ".done"):
+			kind = "unknown_done"
+		case strings.HasPrefix(eventType, "response."):
+			kind = "unknown_response"
+		}
 	}
 	if preamble {
 		kind = "preamble"
 	}
 	return StreamEventClassification{Disposition: StreamEventContinue, OutputKind: kind}, nil
+}
+
+// Inspect decoded text only; forwarded events retain their original whitespace.
+func blankResponseText(raw json.RawMessage) bool {
+	return len(raw) > 0 && raw[0] == '"' && strings.TrimSpace(outputString(raw)) == ""
 }
