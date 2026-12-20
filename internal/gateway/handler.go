@@ -957,6 +957,12 @@ func (handler *Handler) executeAttempts(
 	attemptSequence := 0
 	forwardAttempts := 0
 	downstreamCommitted := false
+	recoveryAttempts := 0
+	recoveryAttemptLimit := len(allowedCredentialRefs)
+	if recoveryAttemptLimit < 1 {
+		recoveryAttemptLimit = 1
+	}
+	var lastRecoveryFailure *deferredAttempt
 	type credentialRefreshRetry struct {
 		selection scheduler.Selection
 		ref       state.CredentialRef
@@ -1158,7 +1164,7 @@ func (handler *Handler) executeAttempts(
 		}
 		return decision.Retry != health.RetryNone
 	}
-	for forwardAttempts < forwardAttemptLimit {
+	for forwardAttempts < forwardAttemptLimit || (downstreamCommitted && recoveryAttempts < recoveryAttemptLimit) {
 		if ginContext.Request.Context().Err() != nil {
 			recorder.completeCanceled(ginContext.Request.Context(), 0, lastAttemptIndex)
 			return
@@ -1412,6 +1418,9 @@ func (handler *Handler) executeAttempts(
 		defer releaseGroup()
 		attemptSequence++
 		forwardAttempts++
+		if downstreamCommitted {
+			recoveryAttempts++
+		}
 		recoveryRejection = nil
 		if attemptSequence == 1 && (originalMetadata.PreviousResponseID != "" ||
 			(requestAffinity.preferredCredentialID != 0 && selection.CredentialID == requestAffinity.preferredCredentialID)) {
@@ -1465,11 +1474,11 @@ func (handler *Handler) executeAttempts(
 			EmptyResponseRetry: stream && emptyResponseRetryEnabled(
 				selection.Group, originalMetadata, prepared.request.Body,
 			),
-			RetryAfterPreamble: stream && forwardAttempts < forwardAttemptLimit &&
+			RetryAfterPreamble: stream && (forwardAttempts < forwardAttemptLimit || downstreamCommitted) &&
 				selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
 				selectedDialect.Protocol() == protocol.OpenAIResponses && operation == execution.OperationResponsesCreate &&
 				streamRetryEligible(originalMetadata, prepared.request.Body),
-			DeferProviderErrors: stream && forwardAttempts < forwardAttemptLimit &&
+			DeferProviderErrors: stream && (!downstreamCommitted || recoveryAttempts < recoveryAttemptLimit) &&
 				selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
 				selectedDialect.Protocol() == protocol.OpenAIResponses && operation == execution.OperationResponsesCreate &&
 				streamRetryEligible(originalMetadata, prepared.request.Body),
@@ -1538,10 +1547,14 @@ func (handler *Handler) executeAttempts(
 			decisionContextForSelection(selection),
 		)
 		if result.Committed && shouldForceCommittedHTTP2Retry(
-			stream, selection, operation, forwardAttempts, forwardAttemptLimit, downstreamCommitted, result,
+			stream, selection, operation, recoveryAttempts, recoveryAttemptLimit, downstreamCommitted, result,
 		) {
 			if recorder != nil {
-				result.Stream.ErrorSummary = "[force_retry=append_after_http2] " + result.Stream.ErrorSummary
+			marker := "[force_retry=append_after_item] "
+			if strings.Contains(strings.ToLower(result.Stream.ErrorSummary), "http/2 stream failed") {
+				marker = "[force_retry=append_after_http2] "
+			}
+			result.Stream.ErrorSummary = marker + result.Stream.ErrorSummary
 				recorder.finishedAt = attemptCompleted
 				recordedAttempt := recorder.recordStreamAttempt(
 					selection, normalizedCredential.secrets, result, decision, attemptStarted, attemptCompleted,
@@ -1550,17 +1563,33 @@ func (handler *Handler) executeAttempts(
 				recorder.retryIfAnotherForward(recordedAttempt)
 			}
 			handler.applyGroupDecisionEffect(selection.Group, ref, 0, decision, result.StatusCode, attemptNow, optionalModelValue(selection.UpstreamModelID))
+			lastRecoveryFailure = &deferredAttempt{
+				result: result, decision: decision,
+				upstreamModel: optionalModelValue(selection.UpstreamModelID),
+				attemptIndex:  lastAttemptIndex,
+			}
 			downstreamCommitted = true
 			continue
 		}
 		if result.Committed {
+			if downstreamCommitted && result.Stream.EndReason == StreamEndSSEError {
+				lastRecoveryFailure = &deferredAttempt{
+					result: result, decision: decision,
+					upstreamModel: optionalModelValue(selection.UpstreamModelID),
+					attemptIndex:  lastAttemptIndex,
+				}
+			}
 			if recorder != nil {
 				if result.Stream.EndReason == StreamEndSSEError && selection.ChannelID == channel.Sub2API &&
 					selection.RouteMode == execution.RouteNative && operation == execution.OperationResponsesCreate {
 					reason := result.Stream.commitReason
 					switch {
 					case forwardAttempts >= forwardAttemptLimit:
-						reason = "no_retry_budget"
+						if downstreamCommitted && recoveryAttempts >= recoveryAttemptLimit {
+							reason = "recovery_candidates_exhausted"
+						} else {
+							reason = "no_retry_budget"
+						}
 					case !input.RetryAfterPreamble:
 						reason = "ineligible_request"
 					case reason == "":
@@ -1850,6 +1879,16 @@ func (handler *Handler) executeAttempts(
 		}
 		return
 	}
+	if downstreamCommitted && lastRecoveryFailure != nil {
+		failure := lastRecoveryFailure.result
+		terminal := []byte("event: error\ndata: {\"type\":\"error\",\"message\":\"Upstream request failed\"}\n\n")
+		if err := handler.writeCommittedRecoveryFailure(ginContext, terminal); err != nil {
+			handler.completeWriteTerminal(ginContext, recorder, http.StatusOK)
+		} else {
+			recorder.completeStream(failure, lastRecoveryFailure.upstreamModel, lastRecoveryFailure.attemptIndex)
+		}
+		return
+	}
 
 	if recoveryRejection != nil {
 		switch {
@@ -2055,12 +2094,32 @@ func shouldForceCommittedHTTP2Retry(
 	stream bool,
 	selection scheduler.Selection,
 	operation execution.Operation,
-	attempts, limit int,
+	recoveryAttempts, recoveryLimit int,
 	recoveryActive bool,
 	result UpstreamResult,
 ) bool {
-	return stream && attempts < limit && result.Stream.EndReason == StreamEndSSEError &&
+	return stream && recoveryAttempts < recoveryLimit && result.Stream.EndReason == StreamEndSSEError &&
 		selection.ChannelID == channel.Sub2API && selection.RouteMode == execution.RouteNative &&
 		operation == execution.OperationResponsesCreate && result.StatusCode == http.StatusOK &&
-		(recoveryActive || strings.Contains(strings.ToLower(result.Stream.ErrorSummary), "http/2 stream failed"))
+		(recoveryActive || result.Stream.commitReason == "item" || strings.Contains(strings.ToLower(result.Stream.ErrorSummary), "http/2 stream failed"))
+}
+
+func (handler *Handler) writeCommittedRecoveryFailure(ctx *gin.Context, body []byte) (err error) {
+	if ctx == nil || ctx.Writer == nil {
+		return fmt.Errorf("committed stream writer is required")
+	}
+	controlled := newStreamWriteController(ctx.Writer, handler.writeTimeout)
+	defer func() {
+		if clearErr := controlled.clear(); err == nil && clearErr != nil {
+			err = clearErr
+		}
+	}()
+	written, err := controlled.write(body)
+	if err != nil {
+		return err
+	}
+	if written != len(body) {
+		return io.ErrShortWrite
+	}
+	return controlled.flush()
 }

@@ -197,6 +197,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 		usageCapture.newStreamForRequest(input.Dialect, input.ObserveUsage),
 	)
 	deferHTTP2FailureFrames := false
+	deferItemFailureFrames := false
 	redactor := redact.New()
 	if forwarder.representation != nil && forwarder.representation.redactor != nil {
 		redactor = forwarder.representation.redactor
@@ -251,7 +252,10 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 		if providerError && strings.Contains(strings.ToLower(string(event.Payload)), "http/2 stream failed") {
 			deferHTTP2FailureFrames = true
 		}
-		deferProviderError := input.DeferProviderErrors && (input.DownstreamCommitted || deferHTTP2FailureFrames) &&
+		if providerError && streamEvents.firstOutputKind == "item" {
+			deferItemFailureFrames = true
+		}
+		deferProviderError := input.DeferProviderErrors && (input.DownstreamCommitted || deferHTTP2FailureFrames || deferItemFailureFrames) &&
 			(providerError || genericProviderError || isSSEErrorPayload(event.Payload))
 		return !wasTerminal && streamEvents.sawTerminal, deferProviderError, nil
 	})
@@ -581,15 +585,15 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	if terminal.Error != nil && terminal.Error.Summary != "" {
 		failureSummary = terminal.Error.Summary
 	}
-	deferFailureForRetry := input.DeferProviderErrors && (input.DownstreamCommitted || deferHTTP2FailureFrames || strings.Contains(
+	deferFailureForRetry := input.DeferProviderErrors && (input.DownstreamCommitted || deferHTTP2FailureFrames || deferItemFailureFrames || strings.Contains(
 		strings.ToLower(strings.TrimSpace(failureSummary)), "http/2 stream failed",
 	))
 	if len(streamBuffer.deferredErrors) > 0 {
 		deferred := streamBuffer.deferredErrors
 		streamBuffer.deferredErrors = nil
 		if deferFailureForRetry {
-			// The next candidate owns recovery. Never expose an SSE error frame
-			// that makes the downstream Responses parser close this HTTP stream.
+			// Keep the provider frame private; the handler emits a sanitized
+			// generic terminal event if every recovery candidate fails.
 		} else if committed || appendOnly {
 			written, writeErr := controller.write(deferred)
 			if writeErr == nil && written != len(deferred) {

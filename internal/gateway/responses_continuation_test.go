@@ -390,8 +390,12 @@ func storedResponse(id string) UpstreamResult {
 }
 
 func newContinuationFixture(t *testing.T, forwarder AttemptForwarder) (*Handler, *gin.Engine, *recordingRequestLogSink) {
+	return newContinuationFixtureWithKeys(t, forwarder, "sk-one", "sk-two")
+}
+
+func newContinuationFixtureWithKeys(t *testing.T, forwarder AttemptForwarder, keys ...string) (*Handler, *gin.Engine, *recordingRequestLogSink) {
 	t.Helper()
-	handler, _, _ := newHandlerForTest(t, forwarder, "sk-one", "sk-two")
+	handler, _, _ := newHandlerForTest(t, forwarder, keys...)
 	handler.dialects = dialect.NewSet(dialect.NewOpenAIResponses())
 	sink := &recordingRequestLogSink{}
 	handler.requestLogSink = sink
@@ -400,10 +404,15 @@ func newContinuationFixture(t *testing.T, forwarder AttemptForwarder) (*Handler,
 	return handler, engine, sink
 }
 
-func setContinuationChannel(t *testing.T, handler *Handler, channelID channel.ID, baseURL string) {
+func setContinuationChannel(t *testing.T, handler *Handler, channelID channel.ID, baseURL string, counts ...int) {
 	t.Helper()
-	credentials := make([]state.CredentialConfig, 0, 2)
-	for _, id := range []uint{1, 2} {
+	count := 2
+	if len(counts) > 0 {
+		count = counts[0]
+	}
+	credentials := make([]state.CredentialConfig, 0, count)
+	for index := 0; index < count; index++ {
+		id := uint(index + 1)
 		credentials = append(credentials, state.CredentialConfig{
 			ID: id, GroupID: 1, Status: state.CredentialStatusActive,
 			Version: 1, IdentityGeneration: uint64(id), Fingerprint: fmt.Sprintf("credential-%d", id),

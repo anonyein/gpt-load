@@ -271,7 +271,7 @@ func TestSub2APICommittedHTTP2FailureDoesNotReachClientBeforeRecovery(t *testing
 	defer upstream.Close()
 	handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
 	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
-	handler.manager.Current().Settings.RetryCount = 1
+	handler.manager.Current().Settings.RetryCount = 0
 	response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
 	if calls.Load() != 2 || response.Body.String() != created+partial+completed {
 		t.Fatalf("calls=%d, response=%q", calls.Load(), response.Body.String())
@@ -302,9 +302,9 @@ func TestSub2APIHTTP2RecoveryRetriesGenericFailureOnNextCandidate(t *testing.T) 
 		}
 	}))
 	defer upstream.Close()
-	handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
-	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
-	handler.manager.Current().Settings.RetryCount = 2
+	handler, engine, logs := newContinuationFixtureWithKeys(t, newTestExecutionForwarder(t), "sk-one", "sk-two", "sk-three")
+	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL, 3)
+	handler.manager.Current().Settings.RetryCount = 0
 	response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
 	wantBody := created + partial + completed
 	if calls.Load() != 3 || response.Body.String() != wantBody {
@@ -315,6 +315,62 @@ func TestSub2APIHTTP2RecoveryRetriesGenericFailureOnNextCandidate(t *testing.T) 
 		!strings.Contains(events[0].Attempts[0].ErrorSummary, "force_retry=append_after_http2") ||
 		!events[0].Attempts[1].WillRetry || events[0].Attempts[1].Committed {
 		t.Fatalf("unexpected recovery attempt chain: %+v", events)
+	}
+}
+
+func TestSub2APIHTTP2RecoveryExhaustionFinishesWithSSEError(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"id":"resp_first","object":"response","output":[]}}` + "\n\n"
+	const partial = `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	const http2Failed = "event: error\n" + `data: {"type":"error","message":"Upstream HTTP/2 stream failed"}` + "\n\n"
+	const genericFailed = "event: error\n" + `data: {"type":"error","message":"Upstream request failed"}` + "\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, created+partial+http2Failed)
+			return
+		}
+		_, _ = fmt.Fprint(w, genericFailed)
+	}))
+	defer upstream.Close()
+	handler, engine, _ := newContinuationFixture(t, newTestExecutionForwarder(t))
+	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
+	handler.manager.Current().Settings.RetryCount = 0
+	response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
+	if calls.Load() != 2 || response.Body.String() != created+partial+genericFailed {
+		t.Fatalf("calls=%d response=%q", calls.Load(), response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), `"code":"upstream_protocol_error"`) {
+		t.Fatalf("recovery wrote a second JSON response to the committed stream: %q", response.Body.String())
+	}
+}
+
+func TestSub2APIHTTP2RecoveryAfterItemFailureDoesNotUseRetryCount(t *testing.T) {
+	const created = `data: {"type":"response.created","response":{"id":"resp_first","object":"response","output":[]}}` + "\n\n"
+	const item = `data: {"type":"response.output_item.added","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}}` + "\n\n"
+	const failed = "event: error\n" + `data: {"type":"error","message":"Upstream request failed"}` + "\n\n"
+	const completed = `data: {"type":"response.completed","response":{"id":"resp_second","object":"response","status":"completed","output":[]}}` + "\n\n"
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, created+item+failed)
+			return
+		}
+		_, _ = fmt.Fprint(w, completed)
+	}))
+	defer upstream.Close()
+	handler, engine, logs := newContinuationFixture(t, newTestExecutionForwarder(t))
+	setContinuationChannel(t, handler, channel.Sub2API, upstream.URL)
+	handler.manager.Current().Settings.RetryCount = 0
+	response := serveContinuation(t, engine, "gl-client", `{"model":"gpt-4o","input":"hello","stream":true,"store":false}`, http.StatusOK)
+	if calls.Load() != 2 || response.Body.String() != created+item+completed {
+		t.Fatalf("calls=%d response=%q", calls.Load(), response.Body.String())
+	}
+	events := logs.snapshot()
+	if len(events) != 1 || len(events[0].Attempts) != 2 ||
+		!strings.Contains(events[0].Attempts[0].ErrorSummary, "force_retry=append_after_item") {
+		t.Fatalf("item-triggered recovery was not recorded: %+v", events)
 	}
 }
 
