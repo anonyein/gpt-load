@@ -164,13 +164,20 @@ func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
 		extra    string
 		noBudget bool
 		retry    bool
+		reason   string
 	}{
 		{name: "setup only", retry: true},
 		{name: "reasoning placeholder", extra: `data: {"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}` + "\n\n", retry: true},
-		{name: "text", extra: `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"},
-		{name: "tool", extra: `data: {"type":"response.output_item.added","item":{"type":"function_call","name":"lookup"}}` + "\n\n"},
-		{name: "unknown event", extra: `data: {"type":"response.future_event"}` + "\n\n"},
-		{name: "no retry budget", noBudget: true},
+		{name: "empty summary part", extra: `data: {"type":"response.reasoning_summary_part.added","part":{"type":"summary_text","text":""}}` + "\n\n", retry: true},
+		{name: "empty content part", extra: `data: {"type":"response.content_part.added","part":{"type":"output_text","text":""}}` + "\n\n", retry: true},
+		{name: "empty delta", extra: `data: {"type":"response.output_text.delta","delta":""}` + "\n\n", retry: true},
+		{name: "keepalives", extra: strings.Repeat(": ping\n\n"+`data: {"type":"ping"}`+"\n\n", 12), retry: true},
+		{name: "text", extra: `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n", reason: "text"},
+		{name: "reasoning", extra: `data: {"type":"response.reasoning_summary_text.delta","delta":"partial"}` + "\n\n", reason: "reasoning"},
+		{name: "filled part", extra: `data: {"type":"response.content_part.added","part":{"type":"output_text","text":"hi"}}` + "\n\n", reason: "part"},
+		{name: "tool", extra: `data: {"type":"response.output_item.added","item":{"type":"function_call","name":"lookup"}}` + "\n\n", reason: "tool"},
+		{name: "unknown event", extra: `data: {"type":"response.future_event"}` + "\n\n", reason: "other"},
+		{name: "no retry budget", noBudget: true, reason: "no_retry_budget"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -204,6 +211,9 @@ func TestSub2APIResponsesRetryAfterPreamble(t *testing.T) {
 				t.Fatalf("unexpected attempt log: %+v", events)
 			}
 			first := events[0].Attempts[0]
+			if !test.retry && (!strings.HasPrefix(first.ErrorSummary, "[commit="+test.reason+"]") || events[0].ErrorSummary != first.ErrorSummary) {
+				t.Fatalf("unexpected commit diagnostic: %q / %q", first.ErrorSummary, events[0].ErrorSummary)
+			}
 			if first.Committed == test.retry || first.WillRetry != test.retry ||
 				(test.retry && (first.RetryDirective != "next_candidate" || first.CredentialID == events[0].Attempts[1].CredentialID)) {
 				t.Fatalf("unexpected retry decision: %+v", events[0].Attempts)

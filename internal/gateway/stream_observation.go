@@ -48,6 +48,7 @@ const (
 type StreamObservation struct {
 	EndReason    StreamEndReason
 	ErrorSummary string
+	commitReason string
 }
 
 type streamEventObserver struct {
@@ -57,7 +58,7 @@ type streamEventObserver struct {
 	terminalForwarded   bool
 	terminalDisposition dialect.StreamEventDisposition
 	eventCount          int
-	sawNonPreamble      bool
+	firstOutputKind     string
 	// content 仅在启用空回检测时挂上；未挂上时不做任何产出判定。
 	content            dialect.StreamContentClassifier
 	sawContent         bool
@@ -311,8 +312,11 @@ func (observer *streamEventObserver) classify(
 	}
 	providerError := genericProviderError ||
 		classification.IsProviderError()
-	if !providerError && !classification.Preamble {
-		observer.sawNonPreamble = true
+	if !providerError && classification.OutputKind != "preamble" && observer.firstOutputKind == "" {
+		observer.firstOutputKind = classification.OutputKind
+		if observer.firstOutputKind == "" {
+			observer.firstOutputKind = "terminal_or_unclassified"
+		}
 	}
 	observer.eventCount++
 	if observer.eventCount == 1 {

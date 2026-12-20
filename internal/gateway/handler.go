@@ -1533,6 +1533,19 @@ func (handler *Handler) executeAttempts(
 		)
 		if result.Committed {
 			if recorder != nil {
+				if result.Stream.EndReason == StreamEndSSEError && selection.ChannelID == channel.Sub2API &&
+					selection.RouteMode == execution.RouteNative && operation == execution.OperationResponsesCreate {
+					reason := result.Stream.commitReason
+					switch {
+					case forwardAttempts >= forwardAttemptLimit:
+						reason = "no_retry_budget"
+					case !input.RetryAfterPreamble:
+						reason = "ineligible_request"
+					case reason == "":
+						reason = "unclassified"
+					}
+					result.Stream.ErrorSummary = "[commit=" + reason + "] " + result.Stream.ErrorSummary
+				}
 				recorder.finishedAt = attemptCompleted
 				recordedAttempt := recorder.recordStreamAttempt(
 					selection, normalizedCredential.secrets, result, decision, attemptStarted, attemptCompleted,

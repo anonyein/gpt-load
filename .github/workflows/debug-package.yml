@@ -30,6 +30,8 @@ jobs:
         run: |
           gofmt -d internal/dialect internal/gateway
           test -z "$(gofmt -l internal/dialect internal/gateway)"
+      - name: Verify Sub2API TLS negotiation
+        run: go test -count=1 -v -run '^TestSub2APIResponsesTLSProtocol$' ./internal/execution/bifrost
       - name: Exercise SSE retry boundaries
         run: go test -count=1 -v -run '^Test(Sub2APIResponsesRetryAfterPreamble|ResponsesPreambleCommitBoundary)$' ./internal/gateway
       - name: Run Go tests

@@ -75,6 +75,54 @@ func TestOfficialOpenAIResponsesCreateNativePassthrough(t *testing.T) {
 	assertUsage(t, result.Usage, usage.Tokens{UncachedInput: 6, CacheRead: 4, Output: 3})
 }
 
+func TestSub2APIResponsesTLSProtocol(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		t.Logf("Sub2API Responses upstream: %s", r.Proto)
+		if r.Proto != "HTTP/1.1" || r.URL.Path != "/v1/responses" {
+			t.Errorf("unexpected upstream request: %s %s", r.Proto, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}`+"\n\n")
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	probe, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.Body.Close()
+	if probe.ProtoMajor != 2 {
+		t.Fatalf("test server did not negotiate HTTP/2: %s", probe.Proto)
+	}
+	t.Logf("control client: %s", probe.Proto)
+	fixture := newTestRuntime(t)
+	spec := openAIResponsesSpec(execution.OperationResponsesCreate, http.MethodPost, "/v1/responses")
+	spec.ChannelID = string(channel.Sub2API)
+	spec.ClientModel = spec.UpstreamModel
+	spec.TargetConfig = json.RawMessage(`{"base_url":"` + server.URL + `/v1"}`)
+	spec = freezeTestAttempt(spec)
+	config, failure := fixture.manager.configForAttempt(spec)
+	if failure != nil {
+		t.Fatal(failure.Error)
+	}
+	// Only the isolated test runtime connects to httptest's self-signed certificate.
+	config.providerConfig.NetworkConfig.InsecureSkipVerify = true
+	runtime, err := newConfiguredRuntime(t.Context(), fixture.manager.options, fixture.registry, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Shutdown()
+	result := runtime.ExecuteStream(t.Context(), spec, func(execution.StreamEvent) error { return nil })
+	if result.Error != nil || result.StatusCode != http.StatusOK {
+		t.Fatalf("stream: %+v, error: %+v", result, result.Error)
+	}
+}
+
 func TestOfficialOpenAIResponsesCreateNativeStream(t *testing.T) {
 	t.Parallel()
 

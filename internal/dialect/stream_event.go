@@ -18,8 +18,8 @@ const (
 
 type StreamEventClassification struct {
 	Disposition StreamEventDisposition
-	// Preamble is true only for known setup events, never for unknown output.
-	Preamble bool
+	// OutputKind is a fixed diagnostic category, never an upstream event name.
+	OutputKind string
 }
 
 func (classification StreamEventClassification) IsTerminal() bool {

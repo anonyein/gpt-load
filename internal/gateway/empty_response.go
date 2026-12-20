@@ -61,9 +61,14 @@ func (preread *emptyResponsePreread) hold(data []byte, events int, terminal, end
 	if preread.started.IsZero() {
 		preread.started = now
 	}
-	if (!ended && events >= emptyResponsePrereadEvents) ||
-		len(preread.pending)+len(data) >= emptyResponsePrereadBytes ||
-		now.Sub(preread.started) >= preread.window {
+	if (!ended && events >= emptyResponsePrereadEvents) || now.Sub(preread.started) >= preread.window {
+		return false
+	}
+	return preread.buffer(data, terminal)
+}
+
+func (preread *emptyResponsePreread) buffer(data []byte, terminal bool) bool {
+	if len(preread.pending)+len(data) >= emptyResponsePrereadBytes {
 		return false
 	}
 	preread.pending = append(preread.pending, data...)

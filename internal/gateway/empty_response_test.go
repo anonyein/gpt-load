@@ -52,7 +52,8 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 		{name: "coalesced", chunks: []string{created + failed}},
 		{name: "fragmented", chunks: []string{created, failed[:8], failed[8:]}},
 		{name: "executor failure", chunks: []string{created}, sdkError: true},
-		{name: "window expired", chunks: []string{created, failed}, expire: true, committed: true},
+		{name: "past empty response window", chunks: []string{created, failed}, expire: true},
+		{name: "byte limit", chunks: []string{strings.Repeat(created, emptyResponsePrereadBytes/len(created)+1), failed}, committed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ready := make(chan struct{})
@@ -68,8 +69,8 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 					if i == 0 && test.expire {
 						select {
 						case <-ready:
-						case <-time.After(2 * time.Second):
-							t.Fatal("preamble never released")
+							t.Fatal("timer committed setup events before output")
+						case <-time.After(60 * time.Millisecond):
 						}
 					}
 				}
@@ -81,6 +82,7 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 			}}
 			input := responsesExecutionForwardInput()
 			input.RetryAfterPreamble = true
+			input.EmptyResponseRetry = test.expire
 			input.OnStreamReady = func() { close(ready) }
 			forwarder := NewExecutionForwarder(executor)
 			if test.expire {
@@ -90,7 +92,7 @@ func TestResponsesPreambleCommitBoundary(t *testing.T) {
 			result := forwarder.ForwardStream(t.Context(), input, recorder)
 			if result.Committed != test.committed || result.ProviderErrorBeforeCommit == test.committed ||
 				(!test.committed && (recorder.Flushed || recorder.Body.Len() != 0 || result.ExecutionError == nil)) ||
-				(test.committed && (recorder.Body.String() != created+failed || result.Stream.EndReason != StreamEndSSEError)) {
+				(test.committed && (recorder.Body.String() != strings.Join(test.chunks, "") || result.Stream.EndReason != StreamEndSSEError || result.Stream.commitReason != "byte_limit")) {
 				t.Fatalf("unexpected result: %+v body=%q", result, recorder.Body.String())
 			}
 		})

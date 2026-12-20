@@ -205,18 +205,46 @@ func (*OpenAIResponses) ClassifyStreamEvent(
 		}
 	}
 	preamble := false
+	kind := "other"
 	switch eventType {
 	case "response.created", "response.in_progress", "response.queued":
 		var response struct {
 			Output []json.RawMessage `json:"output"`
 		}
-		preamble = json.Unmarshal(object["response"], &response) == nil && len(response.Output) == 0
-	case "response.output_item.added":
+		preamble = !producedContentValue(object["response"]) || (json.Unmarshal(object["response"], &response) == nil && len(response.Output) == 0)
+		kind = "snapshot"
+	case "response.output_item.added", "response.output_item.done":
 		var item struct {
-			Type string `json:"type"`
+			Type      string          `json:"type"`
+			Encrypted json.RawMessage `json:"encrypted_content"`
 		}
-		preamble = json.Unmarshal(object["item"], &item) == nil && (item.Type == "reasoning" || item.Type == "message") &&
-			!responsesItemProducedContent(object["item"])
+		kind = "item"
+		if json.Unmarshal(object["item"], &item) == nil {
+			switch item.Type {
+			case "reasoning", "message":
+				preamble = !producedContentValue(item.Encrypted) && !responsesItemProducedContent(object["item"])
+			case "function_call", "custom_tool_call", "web_search_call", "file_search_call", "computer_call", "mcp_call":
+				kind = "tool"
+			}
+		}
+	case "response.content_part.added", "response.reasoning_summary_part.added":
+		part := outputObject(object["part"])
+		switch outputString(part["type"]) {
+		case "output_text", "summary_text", "reasoning_text", "refusal":
+			preamble = !anyProducedContentValue(part["text"], part["refusal"], part["annotations"])
+		}
+		kind = "part"
+	case "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+		preamble = bytes.Equal(bytes.TrimSpace(object["delta"]), []byte(`""`))
+		kind = "text"
+		if eventType != "response.output_text.delta" {
+			kind = "reasoning"
+		}
+	case "ping", "keepalive":
+		preamble = !anyProducedContentValue(object["delta"], object["item"], object["response"], object["text"], object["content"])
 	}
-	return StreamEventClassification{Disposition: StreamEventContinue, Preamble: preamble}, nil
+	if preamble {
+		kind = "preamble"
+	}
+	return StreamEventClassification{Disposition: StreamEventContinue, OutputKind: kind}, nil
 }

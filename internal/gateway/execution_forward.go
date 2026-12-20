@@ -268,19 +268,29 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 		streamUsage   *execution.UsageEvidence
 	)
 	detectEmpty := input.EmptyResponseRetry && streamEvents.observeContent(input.Dialect)
-	window := forwarder.emptyResponseWindow
-	if input.RetryAfterPreamble && window <= 0 {
-		window = 30 * time.Second
-	}
-	preread := newEmptyResponsePreread(detectEmpty || input.RetryAfterPreamble, nil, window)
+	preread := newEmptyResponsePreread(detectEmpty, nil, forwarder.emptyResponseWindow)
+	commitReason := "end_of_stream"
 	retryablePreamble := func() bool {
-		return input.RetryAfterPreamble && !streamEvents.sawNonPreamble
+		return input.RetryAfterPreamble && streamEvents.firstOutputKind == ""
 	}
 	providerErrorPending := func() bool {
 		return streamEvents.firstEventWasProviderError() || (retryablePreamble() && streamEvents.sawErrorEvent)
 	}
 	hold := func(data []byte, terminal bool) bool {
-		return (retryablePreamble() || (detectEmpty && !streamEvents.producedContent())) &&
+		if retryablePreamble() {
+			// Keepalives do not make an attempt visible. The byte cap and the
+			// executor's idle/request deadlines still bound the wait.
+			if preread.buffer(data, terminal) {
+				return true
+			}
+			commitReason = "byte_limit"
+			return false
+		}
+		if input.RetryAfterPreamble && streamEvents.firstOutputKind != "terminal_or_unclassified" {
+			commitReason = streamEvents.firstOutputKind
+			return false
+		}
+		return detectEmpty && !streamEvents.producedContent() &&
 			preread.hold(data, streamEvents.eventCount, terminal, streamEvents.sawTerminal)
 	}
 	// mu 串行化 sink、预读窗口计时器与收尾逻辑：上游静默时，计时器会从另一个
@@ -391,7 +401,7 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 				if hold(forwardData, terminalInChunk) {
 					// 还没有任何产出，继续压住以保留换候选重试的可能。上游静默时不会再有
 					// 事件触发窗口检查，因此由计时器在窗口到期时主动提交。
-					if windowTimer == nil {
+					if windowTimer == nil && !retryablePreamble() {
 						windowTimer = time.AfterFunc(preread.window, func() {
 							mu.Lock()
 							defer mu.Unlock()
@@ -563,6 +573,9 @@ func (forwarder *ExecutionForwarder) ForwardStream(
 	}
 	if committed {
 		result.Stream = executionStreamObservation(ctx, terminal, downstreamErr, streamEvents)
+		if input.RetryAfterPreamble && result.Stream.EndReason == StreamEndSSEError {
+			result.Stream.commitReason = commitReason
+		}
 	} else if ready != nil {
 		result.StatusCode = ready.StatusCode
 		result.Header = ready.Header.Clone()
