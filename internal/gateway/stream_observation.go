@@ -79,6 +79,7 @@ type sseEventObservationBuffer struct {
 	pendingTerminal bool
 	deferErrors     bool
 	deferredErrors  []byte
+	deferLineFeed   bool
 	maxEventBytes   int
 	scanner         sseRewriteBoundaryScanner
 	observe         func(dialect.StreamEvent, bool) (terminal, deferProviderError bool, err error)
@@ -116,7 +117,12 @@ func (buffer *sseEventObservationBuffer) push(chunk []byte) ([]byte, bool, error
 			terminal = true
 		}
 		if optionalLF > 0 {
-			output = append(output, buffer.pending[:optionalLF]...)
+			if buffer.deferLineFeed {
+				buffer.deferredErrors = append(buffer.deferredErrors, buffer.pending[:optionalLF]...)
+				buffer.deferLineFeed = false
+			} else {
+				output = append(output, buffer.pending[:optionalLF]...)
+			}
 			buffer.discard(optionalLF)
 			continue
 		}
@@ -144,6 +150,7 @@ func (buffer *sseEventObservationBuffer) push(chunk []byte) ([]byte, bool, error
 		}
 		buffer.discard(eventEnd)
 		buffer.scanner.AfterEvent(eventEnd, eventEnd)
+		buffer.deferLineFeed = deferred && buffer.scanner.optionalLineFeed
 		if terminalEvent && !deferred && buffer.scanner.optionalLineFeed {
 			buffer.pendingTerminal = true
 		} else {
@@ -190,6 +197,10 @@ func (buffer *sseEventObservationBuffer) finish() error {
 		return errSSEEventTooLarge
 	}
 	if optionalLF > 0 {
+		if buffer.deferLineFeed {
+			buffer.deferredErrors = append(buffer.deferredErrors, buffer.pending[:optionalLF]...)
+			buffer.deferLineFeed = false
+		}
 		buffer.discard(optionalLF)
 	}
 	if buffer.pendingTerminal && !buffer.scanner.optionalLineFeed {

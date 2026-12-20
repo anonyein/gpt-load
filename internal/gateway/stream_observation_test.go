@@ -24,6 +24,23 @@ func TestSSEObservationRejectsEventAboveImagesLimit(t *testing.T) {
 	}
 }
 
+func TestSSEObservationDefersCompleteTerminalErrorFrame(t *testing.T) {
+	const frame = "event: error\r\n" + `data: {"type":"error"}` + "\r\n\r\n"
+	buffer := newSSEEventObservationBuffer(1024, func(dialect.StreamEvent, bool) (bool, bool, error) {
+		return true, true, nil
+	})
+	buffer.deferErrors = true
+	for _, chunk := range []string{frame[:17], frame[17:]} {
+		forwarded, terminal, err := buffer.push([]byte(chunk))
+		if err != nil || terminal || len(forwarded) != 0 {
+			t.Fatalf("forwarded=%q terminal=%v err=%v", forwarded, terminal, err)
+		}
+	}
+	if got := string(buffer.deferredErrors); got != frame {
+		t.Fatalf("deferred frame = %q, want exact frame %q", got, frame)
+	}
+}
+
 func TestPrioritizeStreamObservationIdentifiesServerShutdown(t *testing.T) {
 	requestContext, cancel := context.WithCancelCause(context.Background())
 	cancel(httplifecycle.ErrServerShutdown)
